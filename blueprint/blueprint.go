@@ -71,18 +71,23 @@ type Source struct {
 }
 
 // Lean names the declarations of a node in singularity-lean. A result that Lean proves in parts, with no one
-// declaration of the whole, lists the parts instead of a statement and a proof.
+// declaration of the whole, lists the parts instead of a statement and a proof. With Mathlib set, the statement,
+// the proof and the negation are declarations of Mathlib, looked up in records/mathlib.json.
 type Lean struct {
 	Statement string `yaml:"statement,omitempty" json:"statement,omitempty"`
 	Proof     string `yaml:"proof,omitempty" json:"proof,omitempty"`
 	Negation  string `yaml:"negation,omitempty" json:"negation,omitempty"`
+	Mathlib   bool   `yaml:"mathlib,omitempty" json:"mathlib,omitempty"`
 	Parts     []Part `yaml:"parts,omitempty" json:"parts,omitempty"`
 }
 
-// Part is one labelled part of a result, such as "(a)", and the Lean declaration that proves it.
+// Part is one labelled part of a result, such as "(a)", and the declaration that proves it: a declaration of
+// singularity-lean, or of Mathlib when Mathlib is set. A part with no proof is not proved in Lean yet, and the node
+// stays planned.
 type Part struct {
-	Part  string `yaml:"part" json:"part"`
-	Proof string `yaml:"proof" json:"proof"`
+	Part    string `yaml:"part" json:"part"`
+	Proof   string `yaml:"proof,omitempty" json:"proof,omitempty"`
+	Mathlib bool   `yaml:"mathlib,omitempty" json:"mathlib,omitempty"`
 }
 
 // Node is one file of blueprint/nodes/.
@@ -178,13 +183,25 @@ type LeanRecord struct {
 	Decls      map[string]Decl `json:"decls"`
 }
 
+// MathlibRecord is records/mathlib.json: the declarations of Mathlib that the nodes cite, as the pinned Mathlib
+// has them. Mathlib is the version of Mathlib, and it must be the mathlib of records/lean.json.
+type MathlibRecord struct {
+	Repository string          `json:"repository"`
+	Mathlib    string          `json:"mathlib"`
+	Commit     string          `json:"commit"`
+	Toolchain  string          `json:"toolchain"`
+	Built      string          `json:"built"`
+	Decls      map[string]Decl `json:"decls"`
+}
+
 // Project is the whole map.
 type Project struct {
-	Root   string
-	Nodes  []*Node
-	Routes []*Route
-	Papers []*Paper
-	Lean   *LeanRecord
+	Root    string
+	Nodes   []*Node
+	Routes  []*Route
+	Papers  []*Paper
+	Lean    *LeanRecord
+	Mathlib *MathlibRecord
 
 	byTag   map[string]*Node
 	byPaper map[string]*Paper
@@ -237,6 +254,17 @@ func Load(root string) (*Project, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
+	data, err = os.ReadFile(filepath.Join(root, "records", "mathlib.json")) // #nosec G304 -- a file of the content repository
+	switch {
+	case err == nil:
+		var m MathlibRecord
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("records/mathlib.json: %w", err)
+		}
+		p.Mathlib = &m
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, err
+	}
 	sort.Slice(p.Nodes, func(i, j int) bool { return p.Nodes[i].Tag < p.Nodes[j].Tag })
 	sort.Slice(p.Papers, func(i, j int) bool { return p.Papers[i].Key < p.Papers[j].Key })
 	for _, n := range p.Nodes {
@@ -270,12 +298,34 @@ func (p *Project) link() {
 	}
 }
 
-func (p *Project) decl(name string) (Decl, bool) {
-	if p.Lean == nil || name == "" {
+// decl looks up a declaration in records/lean.json, or in records/mathlib.json when mathlib is set.
+func (p *Project) decl(name string, mathlib bool) (Decl, bool) {
+	if name == "" {
+		return Decl{}, false
+	}
+	if mathlib {
+		if p.Mathlib == nil {
+			return Decl{}, false
+		}
+		d, ok := p.Mathlib.Decls[name]
+		return d, ok
+	}
+	if p.Lean == nil {
 		return Decl{}, false
 	}
 	d, ok := p.Lean.Decls[name]
 	return d, ok
+}
+
+// Decl returns the record of a declaration that a node cites: of Mathlib when mathlib is set, of singularity-lean
+// otherwise.
+func (p *Project) Decl(name string, mathlib bool) (Decl, bool) { return p.decl(name, mathlib) }
+
+func records(mathlib bool) string {
+	if mathlib {
+		return "the Mathlib record"
+	}
+	return "the Lean records"
 }
 
 // status computes the status of each node. A proof counts only when each node it uses is proved too; otherwise the node is proved-mod.
@@ -315,22 +365,22 @@ func (p *Project) status() {
 // own is the status of a node from its own Lean declarations, before the nodes it uses.
 func (p *Project) own(n *Node) (string, string) {
 	if n.Lean.Negation != "" {
-		if d, ok := p.decl(n.Lean.Negation); ok && !d.Sorry() && d.Clean() {
+		if d, ok := p.decl(n.Lean.Negation, n.Lean.Mathlib); ok && !d.Sorry() && d.Clean() {
 			return Refuted, "the negation " + n.Lean.Negation + " is proved"
 		}
 	}
 	if n.Lean.Statement == "" && len(n.Lean.Parts) > 0 {
 		return p.parts(n)
 	}
-	st, ok := p.decl(n.Lean.Statement)
+	st, ok := p.decl(n.Lean.Statement, n.Lean.Mathlib)
 	if !ok {
 		if n.Lean.Statement == "" {
 			return Planned, "no Lean statement yet"
 		}
-		return Planned, "the Lean records have no declaration " + n.Lean.Statement
+		return Planned, records(n.Lean.Mathlib) + " have no declaration " + n.Lean.Statement
 	}
 	if n.Lean.Proof != "" {
-		if d, ok := p.decl(n.Lean.Proof); ok {
+		if d, ok := p.decl(n.Lean.Proof, n.Lean.Mathlib); ok {
 			switch {
 			case d.Sorry():
 				return Stated, "the proof " + n.Lean.Proof + " has a sorry"
@@ -341,7 +391,7 @@ func (p *Project) own(n *Node) (string, string) {
 			}
 			return Proved, "the proof " + n.Lean.Proof + " uses the standard axioms only"
 		}
-		return Stated, "the Lean records have no proof " + n.Lean.Proof
+		return Stated, records(n.Lean.Mathlib) + " have no proof " + n.Lean.Proof
 	}
 	if n.Kind == "definition" {
 		if !st.Sorry() && st.Clean() {
@@ -359,13 +409,18 @@ func (p *Project) own(n *Node) (string, string) {
 }
 
 // parts is the status of a node that Lean proves in parts: proved when every part has a proof with no sorry and
-// the standard axioms only, planned while a part is not in the records.
+// the standard axioms only, planned while a part has no proof or its proof is not in the records.
 func (p *Project) parts(n *Node) (string, string) {
 	for _, pt := range n.Lean.Parts {
-		d, ok := p.decl(pt.Proof)
+		if pt.Proof == "" {
+			return Planned, "part " + pt.Part + " has no Lean proof yet"
+		}
+	}
+	for _, pt := range n.Lean.Parts {
+		d, ok := p.decl(pt.Proof, pt.Mathlib)
 		switch {
 		case !ok:
-			return Planned, "the Lean records have no declaration " + pt.Proof + " for part " + pt.Part
+			return Planned, records(pt.Mathlib) + " have no declaration " + pt.Proof + " for part " + pt.Part
 		case d.Sorry():
 			return Stated, "the proof " + pt.Proof + " of part " + pt.Part + " has a sorry"
 		case !d.Clean():
@@ -428,9 +483,18 @@ func (p *Project) Check() []string {
 			bad(n.File, "the lean block has both a statement and parts")
 		}
 		for _, pt := range n.Lean.Parts {
-			if strings.TrimSpace(pt.Part) == "" || strings.TrimSpace(pt.Proof) == "" {
-				bad(n.File, "a part of the lean block needs a label and a proof")
+			if strings.TrimSpace(pt.Part) == "" {
+				bad(n.File, "a part of the lean block needs a label")
 			}
+			if pt.Mathlib && strings.TrimSpace(pt.Proof) == "" {
+				bad(n.File, "the part %s is marked mathlib and has no proof", pt.Part)
+			}
+		}
+		if n.Lean.Mathlib && n.Lean.Statement == "" {
+			bad(n.File, "the lean block is marked mathlib and has no statement")
+		}
+		for _, c := range n.cites() {
+			p.checkCite(n, c, bad)
 		}
 		for _, s := range n.Sources {
 			if p.byPaper[s.Paper] == nil {
@@ -442,6 +506,10 @@ func (p *Project) Check() []string {
 				bad(n.File, "the route %q is not in blueprint/routes.yaml", r)
 			}
 		}
+	}
+	if p.Mathlib != nil && p.Lean != nil && p.Mathlib.Mathlib != p.Lean.Mathlib {
+		out = append(out, fmt.Sprintf("records/mathlib.json: the record is of Mathlib %q, but records/lean.json pins Mathlib %q",
+			p.Mathlib.Mathlib, p.Lean.Mathlib))
 	}
 	if c := p.cycle(); c != nil {
 		out = append(out, "blueprint/nodes: the uses have a cycle: "+strings.Join(c, " -> "))
@@ -481,6 +549,43 @@ func (p *Project) Check() []string {
 		ids[r.ID] = true
 	}
 	return out
+}
+
+// Cite is one declaration that a node names, with the record that it belongs to.
+type Cite struct {
+	Name    string
+	Mathlib bool
+}
+
+// cites are the declarations of the lean block of a node, with the record of each.
+func (n *Node) cites() []Cite {
+	var out []Cite
+	for _, name := range []string{n.Lean.Statement, n.Lean.Proof, n.Lean.Negation} {
+		if name != "" {
+			out = append(out, Cite{name, n.Lean.Mathlib})
+		}
+	}
+	for _, pt := range n.Lean.Parts {
+		if pt.Proof != "" {
+			out = append(out, Cite{pt.Proof, pt.Mathlib})
+		}
+	}
+	return out
+}
+
+// checkCite reports a declaration marked mathlib that the Mathlib record does not have, and a declaration not
+// marked mathlib that the Mathlib record has and the Lean records do not.
+func (p *Project) checkCite(n *Node, c Cite, bad func(file, format string, args ...any)) {
+	_, inLean := p.decl(c.Name, false)
+	_, inMathlib := p.decl(c.Name, true)
+	switch {
+	case c.Mathlib && p.Mathlib == nil:
+		bad(n.File, "%s is marked mathlib, and there is no records/mathlib.json", c.Name)
+	case c.Mathlib && !inMathlib:
+		bad(n.File, "%s is marked mathlib, and records/mathlib.json does not have it", c.Name)
+	case !c.Mathlib && inMathlib && !inLean:
+		bad(n.File, "%s is a declaration of Mathlib; mark it mathlib", c.Name)
+	}
 }
 
 func (p *Project) route(id string) *Route {

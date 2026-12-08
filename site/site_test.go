@@ -87,3 +87,23 @@ func TestBuildStopsOnABadMap(t *testing.T) {
 		t.Fatal("a map with a bad link builds")
 	}
 }
+
+func TestBuildLinksMathlib(t *testing.T) {
+	root := content(t)
+	put(t, root, "records/lean.json", `{"commit":"0123456789abcdef","mathlib":"v4.35.0","decls":{"Singularity.ResolutionDimFourCharP":{"kind":"def","file":"Singularity/Statements/Main.lean","line":12,"axioms":[]}}}`)
+	put(t, root, "records/mathlib.json", `{"mathlib":"v4.35.0","commit":"56a0058","decls":{"Set.IsWF.add":{"kind":"theorem","file":"Mathlib/Data/Finset/MulAntidiagonal.lean","line":36,"axioms":["propext"]}}}`)
+	put(t, root, "blueprint/nodes/SG00000002.yaml", "tag: SG00000002\nkind: lemma\ntitle: Neumann\nstatement: Sums of well-ordered sets.\ntier: T2\nlean:\n  parts:\n    - part: (a)\n      proof: Set.IsWF.add\n      mathlib: true\n    - part: (b)\n")
+	out := filepath.Join(t.TempDir(), "public")
+	if _, err := Build(context.Background(), Options{Content: root, Out: out, Commit: "abc", Date: "2026-12-09"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "node", "SG00000002", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Part (a) (Mathlib)", "mathlib4/blob/56a0058/Mathlib/Data/Finset/MulAntidiagonal.lean#L36"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the node page does not have %q", want)
+		}
+	}
+}

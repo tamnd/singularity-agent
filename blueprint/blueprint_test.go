@@ -174,9 +174,90 @@ func TestPartsCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	probs := strings.Join(p.Check(), "\n")
-	for _, want := range []string{"both a statement and parts", "needs a label and a proof"} {
+	for _, want := range []string{"both a statement and parts", "needs a label"} {
 		if !strings.Contains(probs, want) {
 			t.Errorf("the check does not report %q:\n%s", want, probs)
 		}
+	}
+}
+
+// mathlibFixture adds a record of Mathlib and nodes that cite it.
+func mathlibFixture(t *testing.T, version string) string {
+	t.Helper()
+	root := fixture(t)
+	write(t, root, "records/lean.json", `{"commit":"abc","mathlib":"v4.35.0","decls":{
+"Singularity.IsRegularScheme":{"kind":"def","axioms":["propext"]},
+"Singularity.ResolutionInDim":{"kind":"def","axioms":[]},
+"Singularity.resolutionInDim_zero":{"kind":"theorem","axioms":["propext","Classical.choice","Quot.sound"]},
+"Singularity.resolutionInDim_one":{"kind":"theorem","axioms":["propext"]},
+"Singularity.Normalization":{"kind":"def","axioms":[]},
+"Singularity.ResolutionDimFourCharP":{"kind":"def","axioms":[]},
+"Singularity.part_a":{"kind":"theorem","axioms":["propext"]}}}`)
+	write(t, root, "records/mathlib.json", `{"mathlib":"`+version+`","commit":"56a0058","decls":{
+"Set.IsWF.add":{"kind":"theorem","file":"Mathlib/Data/Finset/MulAntidiagonal.lean","line":36,"axioms":["propext","Classical.choice","Quot.sound"]},
+"Set.AddAntidiagonal.finite_of_isWF":{"kind":"theorem","axioms":["propext"]},
+"Mathlib.sorried":{"kind":"theorem","axioms":["sorryAx"]}}}`)
+	return root
+}
+
+func TestMathlibStatus(t *testing.T) {
+	root := mathlibFixture(t, "v4.35.0")
+	write(t, root, "blueprint/nodes/SG00000006.yaml", "tag: SG00000006\nkind: lemma\ntitle: Whole\nstatement: s\ntier: T2\nlean:\n  statement: Set.IsWF.add\n  proof: Set.IsWF.add\n  mathlib: true\n")
+	write(t, root, "blueprint/nodes/SG00000007.yaml", "tag: SG00000007\nkind: lemma\ntitle: Parts\nstatement: s\ntier: T2\nlean:\n  parts:\n    - part: (a)\n      proof: Set.IsWF.add\n      mathlib: true\n    - part: (b)\n      proof: Singularity.part_a\n")
+	write(t, root, "blueprint/nodes/SG00000008.yaml", "tag: SG00000008\nkind: lemma\ntitle: Open part\nstatement: s\ntier: T2\nlean:\n  parts:\n    - part: (a)\n      proof: Set.AddAntidiagonal.finite_of_isWF\n      mathlib: true\n    - part: (b)\n")
+	write(t, root, "blueprint/nodes/SG00000009.yaml", "tag: SG00000009\nkind: lemma\ntitle: Sorry\nstatement: s\ntier: T2\nlean:\n  statement: Mathlib.sorried\n  mathlib: true\n")
+	p, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probs := p.Check(); len(probs) != 0 {
+		t.Fatalf("problems: %v", probs)
+	}
+	want := map[string]string{"SG00000006": Proved, "SG00000007": Proved, "SG00000008": Planned, "SG00000009": Stated}
+	for tag, st := range want {
+		if got := p.Node(tag).Status; got != st {
+			t.Errorf("%s: status %s, want %s (%s)", tag, got, st, p.Node(tag).Why)
+		}
+	}
+	if why := p.Node("SG00000008").Why; why != "part (b) has no Lean proof yet" {
+		t.Errorf("the reason of a part with no proof: %s", why)
+	}
+	if d, ok := p.Decl("Set.IsWF.add", true); !ok || d.Line != 36 {
+		t.Errorf("Decl does not find the Mathlib declaration: %v %v", d, ok)
+	}
+	if _, ok := p.Decl("Set.IsWF.add", false); ok {
+		t.Errorf("Decl finds a Mathlib declaration in the Lean records")
+	}
+}
+
+func TestMathlibCheck(t *testing.T) {
+	root := mathlibFixture(t, "v4.34.0")
+	write(t, root, "blueprint/nodes/SG00000006.yaml", "tag: SG00000006\nkind: lemma\ntitle: Unmarked\nstatement: s\ntier: T2\nlean:\n  statement: Set.IsWF.add\n")
+	write(t, root, "blueprint/nodes/SG00000007.yaml", "tag: SG00000007\nkind: lemma\ntitle: Unknown\nstatement: s\ntier: T2\nlean:\n  parts:\n    - part: (a)\n      proof: Set.IsWF.nothing\n      mathlib: true\n    - part: (b)\n      mathlib: true\n")
+	write(t, root, "blueprint/nodes/SG00000008.yaml", "tag: SG00000008\nkind: lemma\ntitle: No statement\nstatement: s\ntier: T2\nlean:\n  proof: Set.IsWF.add\n  mathlib: true\n")
+	p, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probs := strings.Join(p.Check(), "\n")
+	for _, want := range []string{
+		"Set.IsWF.add is a declaration of Mathlib; mark it mathlib",
+		"Set.IsWF.nothing is marked mathlib, and records/mathlib.json does not have it",
+		"the part (b) is marked mathlib and has no proof",
+		"marked mathlib and has no statement",
+		`the record is of Mathlib "v4.34.0", but records/lean.json pins Mathlib "v4.35.0"`,
+	} {
+		if !strings.Contains(probs, want) {
+			t.Errorf("the check does not report %q:\n%s", want, probs)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "records", "mathlib.json")); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if probs := strings.Join(p.Check(), "\n"); !strings.Contains(probs, "there is no records/mathlib.json") {
+		t.Errorf("the check does not report a missing Mathlib record:\n%s", probs)
 	}
 }
