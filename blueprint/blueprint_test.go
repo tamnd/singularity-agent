@@ -130,3 +130,53 @@ func TestPlannedNameIsNotAFault(t *testing.T) {
 		t.Errorf("a name that is not in the records has status %s", got)
 	}
 }
+
+func TestPartsStatus(t *testing.T) {
+	root := fixture(t)
+	write(t, root, "blueprint/nodes/SG00000006.yaml", "tag: SG00000006\nkind: lemma\ntitle: Charts\nstatement: Two parts.\ntier: T6\nlean:\n  parts:\n    - part: (a)\n      proof: Singularity.part_a\n    - part: (b)\n      proof: Singularity.part_b\n")
+	write(t, root, "blueprint/nodes/SG00000007.yaml", "tag: SG00000007\nkind: lemma\ntitle: Half\nstatement: Two parts.\ntier: T6\nlean:\n  parts:\n    - part: (a)\n      proof: Singularity.part_a\n    - part: (b)\n      proof: Singularity.part_missing\n")
+	write(t, root, "blueprint/nodes/SG00000008.yaml", "tag: SG00000008\nkind: lemma\ntitle: Sorry\nstatement: Two parts.\ntier: T6\nlean:\n  parts:\n    - part: (a)\n      proof: Singularity.part_a\n    - part: (b)\n      proof: Singularity.part_sorry\n")
+	write(t, root, "blueprint/nodes/SG00000009.yaml", "tag: SG00000009\nkind: lemma\ntitle: Assumed\nstatement: Two parts.\ntier: T6\nhypotheses: [SG00000004]\nlean:\n  parts:\n    - part: (a)\n      proof: Singularity.part_a\n")
+	write(t, root, "records/lean.json", `{"decls":{
+"Singularity.IsRegularScheme":{"kind":"def","axioms":[]},
+"Singularity.ResolutionInDim":{"kind":"def","axioms":[]},
+"Singularity.resolutionInDim_zero":{"kind":"theorem","axioms":["propext"]},
+"Singularity.resolutionInDim_one":{"kind":"theorem","axioms":["propext"]},
+"Singularity.Normalization":{"kind":"def","axioms":[]},
+"Singularity.ResolutionDimFourCharP":{"kind":"def","axioms":[]},
+"Singularity.part_a":{"kind":"theorem","axioms":["propext","Quot.sound"]},
+"Singularity.part_b":{"kind":"theorem","axioms":["Classical.choice"]},
+"Singularity.part_sorry":{"kind":"theorem","axioms":["sorryAx"]}}}`)
+	p, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probs := p.Check(); len(probs) != 0 {
+		t.Fatalf("problems: %v", probs)
+	}
+	want := map[string]string{"SG00000006": Proved, "SG00000007": Planned, "SG00000008": Stated, "SG00000009": ProvedMod}
+	for tag, st := range want {
+		if got := p.Node(tag).Status; got != st {
+			t.Errorf("%s: status %s, want %s (%s)", tag, got, st, p.Node(tag).Why)
+		}
+	}
+	if why := p.Node("SG00000007").Why; !strings.Contains(why, "part (b)") {
+		t.Errorf("the reason does not name the missing part: %s", why)
+	}
+}
+
+func TestPartsCheck(t *testing.T) {
+	root := fixture(t)
+	write(t, root, "blueprint/nodes/SG00000006.yaml", "tag: SG00000006\nkind: lemma\ntitle: Both\nstatement: s\ntier: T6\nlean:\n  statement: Singularity.ResolutionInDim\n  parts:\n    - part: (a)\n      proof: Singularity.part_a\n")
+	write(t, root, "blueprint/nodes/SG00000007.yaml", "tag: SG00000007\nkind: lemma\ntitle: No label\nstatement: s\ntier: T6\nlean:\n  parts:\n    - proof: Singularity.part_a\n")
+	p, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probs := strings.Join(p.Check(), "\n")
+	for _, want := range []string{"both a statement and parts", "needs a label and a proof"} {
+		if !strings.Contains(probs, want) {
+			t.Errorf("the check does not report %q:\n%s", want, probs)
+		}
+	}
+}
