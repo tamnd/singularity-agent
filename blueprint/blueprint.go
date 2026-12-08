@@ -70,11 +70,19 @@ type Source struct {
 	Loc   string `yaml:"loc,omitempty" json:"loc,omitempty"`
 }
 
-// Lean names the declarations of a node in singularity-lean.
+// Lean names the declarations of a node in singularity-lean. A result that Lean proves in parts, with no one
+// declaration of the whole, lists the parts instead of a statement and a proof.
 type Lean struct {
 	Statement string `yaml:"statement,omitempty" json:"statement,omitempty"`
 	Proof     string `yaml:"proof,omitempty" json:"proof,omitempty"`
 	Negation  string `yaml:"negation,omitempty" json:"negation,omitempty"`
+	Parts     []Part `yaml:"parts,omitempty" json:"parts,omitempty"`
+}
+
+// Part is one labelled part of a result, such as "(a)", and the Lean declaration that proves it.
+type Part struct {
+	Part  string `yaml:"part" json:"part"`
+	Proof string `yaml:"proof" json:"proof"`
 }
 
 // Node is one file of blueprint/nodes/.
@@ -311,6 +319,9 @@ func (p *Project) own(n *Node) (string, string) {
 			return Refuted, "the negation " + n.Lean.Negation + " is proved"
 		}
 	}
+	if n.Lean.Statement == "" && len(n.Lean.Parts) > 0 {
+		return p.parts(n)
+	}
 	st, ok := p.decl(n.Lean.Statement)
 	if !ok {
 		if n.Lean.Statement == "" {
@@ -345,6 +356,26 @@ func (p *Project) own(n *Node) (string, string) {
 		return Stated, "a published result, stated as a named Prop and not proved yet"
 	}
 	return Stated, "the statement builds; there is no proof yet"
+}
+
+// parts is the status of a node that Lean proves in parts: proved when every part has a proof with no sorry and
+// the standard axioms only, planned while a part is not in the records.
+func (p *Project) parts(n *Node) (string, string) {
+	for _, pt := range n.Lean.Parts {
+		d, ok := p.decl(pt.Proof)
+		switch {
+		case !ok:
+			return Planned, "the Lean records have no declaration " + pt.Proof + " for part " + pt.Part
+		case d.Sorry():
+			return Stated, "the proof " + pt.Proof + " of part " + pt.Part + " has a sorry"
+		case !d.Clean():
+			return Stated, "the proof " + pt.Proof + " of part " + pt.Part + " uses an axiom that is not standard"
+		}
+	}
+	if len(n.Hypotheses) > 0 {
+		return ProvedMod, "the proofs of the parts take " + strings.Join(n.Hypotheses, ", ") + " as hypotheses"
+	}
+	return Proved, fmt.Sprintf("the proofs of all %d parts use the standard axioms only", len(n.Lean.Parts))
 }
 
 // Counts returns the number of nodes for each status.
@@ -391,6 +422,14 @@ func (p *Project) Check() []string {
 		for _, h := range n.Hypotheses {
 			if p.byTag[h] == nil {
 				bad(n.File, "the hypothesis %s is not a node", h)
+			}
+		}
+		if n.Lean.Statement != "" && len(n.Lean.Parts) > 0 {
+			bad(n.File, "the lean block has both a statement and parts")
+		}
+		for _, pt := range n.Lean.Parts {
+			if strings.TrimSpace(pt.Part) == "" || strings.TrimSpace(pt.Proof) == "" {
+				bad(n.File, "a part of the lean block needs a label and a proof")
 			}
 		}
 		for _, s := range n.Sources {

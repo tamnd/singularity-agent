@@ -542,7 +542,11 @@ func (b *builder) nodeViews() error {
 			p := b.proj.Paper(s.Paper)
 			d.Sources = append(d.Sources, SourceLink{Key: s.Paper, Title: p.Title, Loc: s.Loc, URL: PaperURL(s.Paper)})
 		}
-		for _, l := range []struct{ role, name string }{{"Statement", n.Lean.Statement}, {"Proof", n.Lean.Proof}, {"Negation", n.Lean.Negation}} {
+		links := []struct{ role, name string }{{"Statement", n.Lean.Statement}, {"Proof", n.Lean.Proof}, {"Negation", n.Lean.Negation}}
+		for _, pt := range n.Lean.Parts {
+			links = append(links, struct{ role, name string }{"Part " + pt.Part, pt.Proof})
+		}
+		for _, l := range links {
 			if l.name == "" {
 				continue
 			}
@@ -791,7 +795,7 @@ func (b *builder) machine(w *writer) {
 		switch {
 		case v.Node != nil:
 			n := v.Node.Node
-			search = append(search, searchEntry{T: n.Tag, N: n.Title, K: n.Kind, U: v.Path, A: []string{n.Status, "tier " + n.Tier}, M: []string{n.Lean.Statement, n.Lean.Proof}})
+			search = append(search, searchEntry{T: n.Tag, N: n.Title, K: n.Kind, U: v.Path, A: []string{n.Status, "tier " + n.Tier}, M: leanNames(n)})
 		case v.Paper != nil:
 			p := v.Paper.Paper
 			search = append(search, searchEntry{T: p.Key, N: p.Title, K: "paper", U: v.Path, A: append([]string{"tier " + p.Tier}, p.Authors...), M: []string{p.Why}})
@@ -974,4 +978,13 @@ func readDoc(root, rel string) (Front, string, error) {
 		return Front{}, "", fmt.Errorf("%s: the front matter has no title", rel)
 	}
 	return f, body, nil
+}
+
+// leanNames are the Lean names of a node for the search: its statement, its proof and the proofs of its parts.
+func leanNames(n *blueprint.Node) []string {
+	out := []string{n.Lean.Statement, n.Lean.Proof}
+	for _, pt := range n.Lean.Parts {
+		out = append(out, pt.Proof)
+	}
+	return out
 }
