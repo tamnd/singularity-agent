@@ -34,7 +34,7 @@ The exit codes are 0 for success, 1 for a failed check, 2 for a usage error and 
 
 ## The status rules
 
-The status of a node comes from `records/lean.json` and from the nodes that it uses. The rules are in `blueprint/blueprint.go`.
+The status of a node comes from `records/lean.json` and from the nodes that it uses. A node can cite a declaration of Mathlib with `mathlib: true` in its lean block or in a part; such a name is looked up in `records/mathlib.json`, the record of the pinned Mathlib, and `sing check` requires that record to be of the Mathlib that `records/lean.json` pins. The rules are in `blueprint/blueprint.go`.
 
 | Status | When |
 |---|---|

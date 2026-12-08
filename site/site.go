@@ -37,6 +37,7 @@ var assetFS embed.FS
 const (
 	ContentRepo  = "https://github.com/tamnd/singularity"
 	LeanRepo     = "https://github.com/tamnd/singularity-lean"
+	MathlibRepo  = "https://github.com/leanprover-community/mathlib4"
 	AgentRepo    = "https://github.com/tamnd/singularity-agent"
 	HandbookRepo = "https://github.com/tamnd/singularity-handbook"
 )
@@ -384,6 +385,15 @@ func (b *builder) leanURL(file string) string {
 	return LeanRepo + "/blob/" + ref + "/" + strings.TrimPrefix(file, "/")
 }
 
+// mathlibURL is the address of a file of Mathlib at the commit of records/mathlib.json.
+func (b *builder) mathlibURL(file string) string {
+	ref := "master"
+	if b.proj.Mathlib != nil && b.proj.Mathlib.Commit != "" {
+		ref = b.proj.Mathlib.Commit
+	}
+	return MathlibRepo + "/blob/" + ref + "/" + strings.TrimPrefix(file, "/")
+}
+
 func (b *builder) render(src string) (template.HTML, error) {
 	out, err := b.md.Render(src, b.link)
 	if err != nil {
@@ -542,28 +552,38 @@ func (b *builder) nodeViews() error {
 			p := b.proj.Paper(s.Paper)
 			d.Sources = append(d.Sources, SourceLink{Key: s.Paper, Title: p.Title, Loc: s.Loc, URL: PaperURL(s.Paper)})
 		}
-		links := []struct{ role, name string }{{"Statement", n.Lean.Statement}, {"Proof", n.Lean.Proof}, {"Negation", n.Lean.Negation}}
+		type link struct {
+			role, name string
+			mathlib    bool
+		}
+		links := []link{{"Statement", n.Lean.Statement, n.Lean.Mathlib}, {"Proof", n.Lean.Proof, n.Lean.Mathlib},
+			{"Negation", n.Lean.Negation, n.Lean.Mathlib}}
 		for _, pt := range n.Lean.Parts {
-			links = append(links, struct{ role, name string }{"Part " + pt.Part, pt.Proof})
+			links = append(links, link{"Part " + pt.Part, pt.Proof, pt.Mathlib})
 		}
 		for _, l := range links {
 			if l.name == "" {
 				continue
 			}
 			ll := LeanLink{Role: l.role, Name: l.name, URL: LeanRepo}
-			if b.proj.Lean != nil {
-				if decl, ok := b.proj.Lean.Decls[l.name]; ok {
-					ll.Found = true
-					if decl.File != "" {
-						ll.URL = b.leanURL(decl.File)
-						if decl.Line > 0 {
-							ll.URL += fmt.Sprintf("#L%d", decl.Line)
-						}
+			if l.mathlib {
+				ll.Role += " (Mathlib)"
+				ll.URL = MathlibRepo
+			}
+			if decl, ok := b.proj.Decl(l.name, l.mathlib); ok {
+				ll.Found = true
+				if decl.File != "" {
+					ll.URL = b.leanURL(decl.File)
+					if l.mathlib {
+						ll.URL = b.mathlibURL(decl.File)
 					}
-					ll.Axioms = strings.Join(decl.Axioms, ", ")
-					if ll.Axioms == "" {
-						ll.Axioms = "none"
+					if decl.Line > 0 {
+						ll.URL += fmt.Sprintf("#L%d", decl.Line)
 					}
+				}
+				ll.Axioms = strings.Join(decl.Axioms, ", ")
+				if ll.Axioms == "" {
+					ll.Axioms = "none"
 				}
 			}
 			d.Lean = append(d.Lean, ll)
