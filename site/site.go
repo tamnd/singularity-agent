@@ -834,13 +834,13 @@ func (b *builder) machine(w *writer) {
 	w.json("api/pages.json", map[string]any{"name": "singularity", "commit": b.opt.Commit, "built": b.opt.Date, "pages": pages})
 	w.json("api/search.json", search)
 	w.json("api/trust.json", b.info.Trust)
-	w.json("api/nodes.json", map[string]any{"lean": b.proj.Lean, "nodes": b.proj.Nodes})
+	w.json("api/nodes.json", map[string]any{"lean": b.leanParts(w), "nodes": b.proj.Nodes})
 	w.json("api/papers.json", b.proj.Papers)
 	w.json("api/routes.json", b.proj.Routes)
 
 	var l strings.Builder
 	l.WriteString("# singularity\n\n> Resolution of singularities in characteristic p, in public. The open problem is resolution in dimension 4 and more over a field of characteristic p > 0. The project states the problem in Lean 4, formalizes the theory that it rests on and works on the open case. No proof of the open case exists. Each status on this site comes from the Lean build of singularity-lean.\n\n")
-	l.WriteString("Each page has a Markdown copy at index.md next to it. The JSON is in /api/: nodes.json has the map with the computed status of each node.\n\n## Pages\n\n")
+	l.WriteString("Each page has a Markdown copy at index.md next to it. The JSON is in /api/: nodes.json has the map with the computed status of each node, and lean/index.json lists the parts of the Lean records.\n\n## Pages\n\n")
 	for _, p := range pages {
 		if strings.HasPrefix(p.Path, "/node/") || strings.HasPrefix(p.Path, "/paper/") && p.Path != "/paper/" {
 			continue
@@ -855,7 +855,7 @@ func (b *builder) machine(w *writer) {
 		}
 		l.WriteString("\n")
 	}
-	fmt.Fprintf(&l, "\n## Data\n\n- [The map](%s)\n- [The papers](%s)\n- [The trust report](%s)\n- [The Lean source](%s)\n", b.info.Canonical("api/nodes.json"), b.info.Canonical("api/papers.json"), b.info.Canonical("api/trust.json"), LeanRepo)
+	fmt.Fprintf(&l, "\n## Data\n\n- [The map](%s)\n- [The Lean records](%s)\n- [The papers](%s)\n- [The trust report](%s)\n- [The Lean source](%s)\n", b.info.Canonical("api/nodes.json"), b.info.Canonical("api/lean/index.json"), b.info.Canonical("api/papers.json"), b.info.Canonical("api/trust.json"), LeanRepo)
 	w.file("llms.txt", []byte(l.String()))
 
 	var s strings.Builder
@@ -913,6 +913,57 @@ func (w *writer) file(name string, data []byte) {
 	}
 	w.files++
 	w.bytes += int64(len(data))
+}
+
+// leanPartSize is the number of declarations in one part of api/lean/. A part is a few MB, well under MaxFileSize.
+const leanPartSize = 5000
+
+// leanPart is an entry of api/lean/index.json: a file of api/lean/ and the first and the last name in it.
+type leanPart struct {
+	File  string `json:"file"`
+	First string `json:"first"`
+	Last  string `json:"last"`
+	Decls int    `json:"decls"`
+}
+
+// leanIndex is api/lean/index.json, and the lean field of api/nodes.json: the Lean record without the
+// declarations, and the parts of api/lean/ that have them.
+type leanIndex struct {
+	Repository string     `json:"repository"`
+	Commit     string     `json:"commit"`
+	Toolchain  string     `json:"toolchain"`
+	Mathlib    string     `json:"mathlib"`
+	Built      string     `json:"built"`
+	Decls      int        `json:"decls"`
+	Parts      []leanPart `json:"parts"`
+}
+
+// leanParts writes the declarations of the Lean records to api/lean/ in parts of leanPartSize names, in the
+// order of the names, and api/lean/index.json. One file with all of them is more than MaxFileSize. It returns
+// the index, or nil when there is no Lean record.
+func (b *builder) leanParts(w *writer) *leanIndex {
+	r := b.proj.Lean
+	if r == nil {
+		return nil
+	}
+	ix := &leanIndex{Repository: r.Repository, Commit: r.Commit, Toolchain: r.Toolchain, Mathlib: r.Mathlib, Built: r.Built, Decls: len(r.Decls), Parts: []leanPart{}}
+	names := make([]string, 0, len(r.Decls))
+	for name := range r.Decls {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for i := 0; i < len(names); i += leanPartSize {
+		part := names[i:min(i+leanPartSize, len(names))]
+		decls := make(map[string]blueprint.Decl, len(part))
+		for _, name := range part {
+			decls[name] = r.Decls[name]
+		}
+		file := fmt.Sprintf("api/lean/%d.json", len(ix.Parts)+1)
+		w.json(file, decls)
+		ix.Parts = append(ix.Parts, leanPart{File: "/" + file, First: part[0], Last: part[len(part)-1], Decls: len(part)})
+	}
+	w.json("api/lean/index.json", ix)
+	return ix
 }
 
 func (w *writer) json(name string, v any) {

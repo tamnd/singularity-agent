@@ -12,6 +12,10 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - A spec with `walks_from` can now pick cases of the E1 spec with `select` (a list of n and q). A spec with experiment E4 gets a summary that compares dimension 3 and dimension 4.
 - `sing lab step` prints delta, epsilon, omega and kappa when q = p.
 
+### Changed
+
+- The site writes the declarations of the Lean records to `api/lean/` in parts of 5000 names, with the index `api/lean/index.json`. The `lean` field of `api/nodes.json` is that index in place of the whole record. With all the declarations in it, `api/nodes.json` was more than the limit of 25 MiB for a file, and the site did not deploy.
+
 ## 0.2.0 - 2026-11-24
 
 ### Added
